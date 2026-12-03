@@ -7,6 +7,8 @@
 #   - Verifica sintaxis de los archivos (node --check para JS)
 # CI Docker (push y pull_request a main): construye y ejecuta la imagen Nginx,
 #   verifica HTTP de HTML/CSS/JS, toma una captura y la sube como artefacto
+# CI API (push y pull_request a main): pruebas de la API y registro/consulta
+#   de una cotización sintética con docker compose (Nginx + API + SQLite)
 # CD (push ÚNICAMENTE a main): Despliegue a GitHub Pages
 # ============================================================================
 name: CI/CD Navy Travels
@@ -183,17 +185,87 @@ jobs:
         run: docker rm -f navy-ci || true
 
   # =========================================================================
+  # CI — API y base de datos
+  # Ejecuta las pruebas de la API (node:test + SQLite) y luego levanta el
+  # stack completo con docker compose para registrar y consultar una
+  # cotización sintética a través del proxy de Nginx.
+  # =========================================================================
+  api:
+    name: CI — API y base de datos
+    runs-on: ubuntu-latest
+    env:
+      ADMIN_TOKEN: ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      # 1) Pruebas de integración de la API con una base SQLite temporal
+      - name: Pruebas de la API
+        working-directory: api
+        run: |
+          mkdir -p ../api-results
+          npm test 2>&1 | tee ../api-results/api-tests.log
+
+      # 2) Levantar web + api + volumen de datos
+      - name: Levantar el stack con docker compose
+        run: |
+          docker compose up -d --build --wait
+          docker compose ps | tee api-results/compose-ps.log
+
+      # 3) Registrar una cotización sintética y consultarla con el token
+      - name: Registrar y consultar cotizaciones por el proxy
+        run: |
+          date=$(date -d '+30 days' +%F)
+          body=$(printf '{"service":"Crucero","name":"Cliente Sintetico CI","phone":"+51 900 000 010","email":"ci.sintetico@example.com","destination":"Cusco","date":"%s","travelers":2,"message":"Dato sintetico de CI"}' "$date")
+          code=$(curl -s -o api-results/post.json -w '%{http_code}' -X POST http://localhost:8080/api/cotizaciones \
+            -H 'Content-Type: application/json' --data-binary "$body")
+          echo "POST /api/cotizaciones -> $code" | tee api-results/e2e.log
+          test "$code" = "201"
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/cotizaciones)
+          echo "GET sin token -> $code" | tee -a api-results/e2e.log
+          test "$code" = "401"
+          curl -fsS -H "Authorization: Bearer $ADMIN_TOKEN" http://localhost:8080/api/cotizaciones > api-results/list.json
+          total=$(node -p "require('./api-results/list.json').total")
+          echo "GET con token -> total $total" | tee -a api-results/e2e.log
+          test "$total" = "1"
+
+      # 4) Confirmar que la fila está guardada en la base de datos SQLite
+      - name: Verificar la fila en SQLite
+        run: |
+          docker compose exec -T api node -e "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync('/data/navy.db',{readOnly:true});const r=db.prepare('SELECT COUNT(*) AS n FROM cotizaciones').get();console.log('filas en cotizaciones:',r.n);if(r.n!==1)process.exit(1)" | tee -a api-results/e2e.log
+
+      - name: Guardar logs del stack
+        if: always()
+        run: docker compose logs > api-results/compose.log 2>&1 || true
+
+      - name: Subir resultados como artefacto
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-results
+          path: api-results/
+
+      - name: Detener el stack
+        if: always()
+        run: docker compose down -v || true
+
+  # =========================================================================
   # CD — Despliegue a GitHub Pages
   # Se ejecuta ÚNICAMENTE cuando:
   #   - El evento es 'push' (no 'pull_request')
   #   - La rama destino es 'refs/heads/main'
-  # Y SOLO si los jobs 'ci' y 'docker' terminaron correctamente
+  # Y SOLO si los jobs 'ci', 'docker' y 'api' terminaron correctamente
   # =========================================================================
   deploy:
     name: CD — Despliegue a GitHub Pages
     runs-on: ubuntu-latest
     # Depender de las pruebas para que el despliegue no ocurra si fallan
-    needs: [ci, docker]
+    needs: [ci, docker, api]
     # Condición: solo ejecutar en push a main (no en pull_request)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     # Permiso de escritura necesario para hacer push a la rama 'gh-pages'

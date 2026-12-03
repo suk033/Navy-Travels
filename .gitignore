@@ -8,3 +8,7 @@ Desktop.ini
 # Local planning and assistant metadata
 .atl/
 Idea del Proyecto/
+
+# Local secrets and SQLite data
+.env
+api/data/

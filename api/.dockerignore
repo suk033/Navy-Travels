@@ -1,0 +1,4 @@
+# Allowlist: only the runtime files enter the image
+*
+!package.json
+!src/
