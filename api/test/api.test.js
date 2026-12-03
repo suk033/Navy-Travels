@@ -112,6 +112,10 @@ test('invalid quotes are rejected with field errors and nothing is stored', asyn
     [{ phone: 'abc' }, 'phone'],
     [{ destination: '' }, 'destination'],
     [{ message: 'x'.repeat(1001) }, 'message'],
+    [{ date: `${new Date().getFullYear() + 1}-02-31` }, 'date'],
+    [{ travelers: '0x10' }, 'travelers'],
+    [{ travelers: true }, 'travelers'],
+    [{ travelers: [3] }, 'travelers'],
   ];
   for (const [override, field] of cases) {
     const res = await post(validQuote(override));

@@ -18,6 +18,20 @@ function todayInLima(now = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(now);
 }
 
+// Date.parse rolls impossible dates over (2027-02-31 -> March 3); require an exact round trip.
+function isCalendarDate(value) {
+  if (!DATE.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+// Accept a JSON number or a plain digit string ("2"); reject hex, exponents, booleans and arrays.
+function toTravelers(value) {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && /^\d{1,2}$/.test(value)) return Number(value);
+  return NaN;
+}
+
 function text(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
@@ -33,7 +47,7 @@ function validateQuote(input) {
     email: text(body.email),
     destination: text(body.destination),
     date: text(body.date),
-    travelers: Number(body.travelers),
+    travelers: toTravelers(body.travelers),
     message: text(body.message),
   };
 
@@ -42,7 +56,7 @@ function validateQuote(input) {
   if (!PHONE.test(quote.phone)) errors.phone = 'Ingresa un número de WhatsApp válido.';
   if (!EMAIL.test(quote.email) || quote.email.length > 254) errors.email = 'Ingresa un correo electrónico válido.';
   if (quote.destination.length < 2 || quote.destination.length > 100) errors.destination = 'Ingresa un destino de 2 a 100 caracteres.';
-  if (!DATE.test(quote.date) || Number.isNaN(Date.parse(quote.date)) || quote.date < todayInLima()) {
+  if (!isCalendarDate(quote.date) || quote.date < todayInLima()) {
     errors.date = 'La fecha debe ser hoy o una fecha futura.';
   }
   if (!Number.isInteger(quote.travelers) || quote.travelers < 1 || quote.travelers > 99) {
