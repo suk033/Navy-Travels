@@ -72,7 +72,39 @@ form.addEventListener('submit', (event) => {
   );
 
   status.textContent = 'Tu solicitud está lista en WhatsApp.';
+
+  saveQuote(data);
 });
+
+// Register the quote in the database when the site runs with its API (docker compose).
+// GitHub Pages only hosts static files, so there the WhatsApp flow is the only one.
+async function saveQuote(data) {
+  if (window.location.hostname.endsWith('github.io')) return;
+
+  try {
+    const response = await fetch('api/cotizaciones', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        service: data.get('service'),
+        name: data.get('name'),
+        phone: data.get('phone'),
+        email: data.get('email'),
+        destination: data.get('destination'),
+        date: data.get('date'),
+        travelers: Number(data.get('travelers')),
+        message: data.get('message') || '',
+      }),
+    });
+
+    if (response.ok) {
+      const quote = await response.json();
+      status.textContent = `Tu solicitud está lista en WhatsApp y quedó registrada con el N.° ${quote.id}.`;
+    }
+  } catch {
+    // Without an API the WhatsApp flow above is still complete.
+  }
+}
 
 form.addEventListener('input', (event) => {
   if (event.target.matches('[required]')) {
