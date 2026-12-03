@@ -1,0 +1,6 @@
+# Allowlist: send only the site files to the Docker build context
+*
+!index.html
+!styles.css
+!script.js
+!Navy-Travels/img/
