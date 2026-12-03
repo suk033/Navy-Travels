@@ -5,6 +5,8 @@
 #   - Verifica que index.html, styles.css y script.js existan
 #   - Inicia un servidor HTTP estático y confirma respuestas HTTP 200
 #   - Verifica sintaxis de los archivos (node --check para JS)
+# CI Docker (push y pull_request a main): construye y ejecuta la imagen Nginx,
+#   verifica HTTP de HTML/CSS/JS, toma una captura y la sube como artefacto
 # CD (push ÚNICAMENTE a main): Despliegue a GitHub Pages
 # ============================================================================
 name: CI/CD Navy Travels
@@ -107,17 +109,91 @@ jobs:
         run: pkill -f "http.server 8000" || true
 
   # =========================================================================
+  # CI — Prueba de Docker
+  # Construye la imagen Nginx, ejecuta el contenedor, verifica las respuestas
+  # HTTP de HTML, CSS y JavaScript, toma una captura del sitio y guarda todo
+  # como artefacto del workflow.
+  # =========================================================================
+  docker:
+    name: CI — Prueba de Docker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Preparar carpeta de resultados
+        run: mkdir -p docker-results
+
+      # 1) Construir la imagen a partir del Dockerfile
+      - name: Construir imagen Docker
+        run: |
+          docker build -t navy-travels:ci . 2>&1 | tee docker-results/docker-build.log
+          docker images navy-travels:ci | tee -a docker-results/docker-build.log
+
+      # 2) Ejecutar el contenedor y esperar a que responda
+      - name: Ejecutar contenedor
+        run: |
+          docker run -d --name navy-ci -p 8080:80 navy-travels:ci
+          for i in $(seq 1 20); do
+            if curl -fsS -o /dev/null http://localhost:8080/; then
+              echo "✅ Contenedor respondiendo en http://localhost:8080"
+              break
+            fi
+            sleep 1
+          done
+          docker ps --filter name=navy-ci | tee docker-results/docker-ps.log
+
+      # 3) Verificar código HTTP 200 y tipo de contenido de cada recurso
+      - name: Verificar respuestas HTTP (HTML, CSS y JS)
+        run: |
+          check() {
+            result=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' "http://localhost:8080/$1")
+            echo "/$1 -> $result" | tee -a docker-results/http-checks.log
+            case "$result" in
+              "200 $2"*) ;;
+              *) echo "❌ /$1 no respondió 200 con $2"; exit 1 ;;
+            esac
+          }
+          check "" "text/html"
+          check "styles.css" "text/css"
+          check "script.js" "application/javascript"
+
+      # 4) Captura de pantalla del sitio servido por el contenedor
+      - name: Capturar pantalla del sitio
+        run: |
+          google-chrome --headless=new --no-sandbox --disable-gpu --hide-scrollbars \
+            --window-size=1400,900 --virtual-time-budget=8000 \
+            --screenshot="$PWD/docker-results/sitio-docker.png" http://localhost:8080/
+          test -s docker-results/sitio-docker.png
+
+      - name: Guardar logs del contenedor
+        if: always()
+        run: docker logs navy-ci > docker-results/nginx.log 2>&1 || true
+
+      # 5) Publicar los resultados como artefacto descargable
+      - name: Subir resultados como artefacto
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-results
+          path: docker-results/
+
+      - name: Detener contenedor
+        if: always()
+        run: docker rm -f navy-ci || true
+
+  # =========================================================================
   # CD — Despliegue a GitHub Pages
   # Se ejecuta ÚNICAMENTE cuando:
   #   - El evento es 'push' (no 'pull_request')
   #   - La rama destino es 'refs/heads/main'
-  # Y SOLO si el job 'ci' terminó correctamente (needs: ci)
+  # Y SOLO si los jobs 'ci' y 'docker' terminaron correctamente
   # =========================================================================
   deploy:
     name: CD — Despliegue a GitHub Pages
     runs-on: ubuntu-latest
-    # Depender del job 'ci' para que el despliegue no ocurra si las pruebas fallan
-    needs: ci
+    # Depender de las pruebas para que el despliegue no ocurra si fallan
+    needs: [ci, docker]
     # Condición: solo ejecutar en push a main (no en pull_request)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     # Permiso de escritura necesario para hacer push a la rama 'gh-pages'
